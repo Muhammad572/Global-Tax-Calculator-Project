@@ -14,6 +14,9 @@ migrations_dir = "migrations"
 
 [vars]
 MAX_REQUESTS_PER_APP_PER_DAY = "3000"
+# Cloudflare Access (public identifiers, not secrets). The dashboard stays closed (404) unless both are set.
+ACCESS_TEAM_DOMAIN = "lively-meadow-e530.cloudflareaccess.com"
+ACCESS_AUD = "c7ced33938d0c6cce9b8bdb7c1d4652f15f5c983b1c325d2102db9f81ef2feef"
 
 # Secrets (never in this file or git): set with `wrangler secret put`
 #   APP_KEYS    JSON map  {"fruitshoot": "<sha256 hex of the app's key>"}

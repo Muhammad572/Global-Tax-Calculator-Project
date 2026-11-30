@@ -8,10 +8,19 @@ Deliberately **outside** the site's npm workspaces (`packages/*`) so it can neve
 |---|---|---|
 | `POST /v1/events` | headers `x-app-id` + `x-app-key` (per app, write-only) | one batch: `{"platform","version","events":[{"e","n","v","t"}]}` |
 | `GET /v1/stats?days=7&app=<id>` | `Authorization: Bearer <READ_TOKEN>` | totals for the private dashboard |
+| `GET /dashboard`, `GET /dashboard/data` | Cloudflare Access login (your email code) **and** a verified Access JWT in the Worker | the private dashboard page and its data |
 | `GET /health` | none | liveness |
 
 Events allowed: see `src/config.ts` (change there and in the apps together). Limits: 4 KB body, 40 events, 3000
 requests/app/day, 1000 counter rows/app/day.
+
+## Dashboard (private)
+`https://stats.tinytools.live/dashboard`, behind Cloudflare Access (Zero Trust, application "Factory Stats", paths `dashboard` and
+`dashboard/*`, policy: allow only the owner's email). The Worker re-checks the signed Access token (`src/access.ts`: RS256 signature,
+issuer, audience, expiry), so a misconfigured Access policy still cannot expose data. It returns 404 until `ACCESS_TEAM_DOMAIN` and
+`ACCESS_AUD` (public identifiers, in `wrangler.toml`) are set. Access must **not** cover `/v1/events` (apps) or `/v1/stats` (command line).
+The page is one self-contained file under a strict CSP with a per-response nonce; data is inserted with `textContent`, never `innerHTML`.
+`/v1/stats?days=N&app=<id>&daily=1` returns totals per app/platform/version/event/tag (add `daily=1` to split by day).
 
 ## Add an app
 1. `npm run make-key` prints a key (goes in the app's build config, never git) and its sha256.

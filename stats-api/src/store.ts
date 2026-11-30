@@ -1,13 +1,15 @@
 import type { CountedEvent } from "./validate";
 
-export interface StatRow { day: string; app_id: string; platform: string; event: string; count: number; value_sum: number }
+export interface StatRow { day?: string; app_id: string; platform: string; version: string; event: string; tag: string; count: number; value_sum: number }
+export interface ReadOpts { app?: string; daily?: boolean }
 
 export interface Store {
   /** Adds one request for the app today and returns today's total. */
   bumpRequests(day: string, appId: string): Promise<number>;
   rowCount(day: string, appId: string): Promise<number>;
   addEvents(day: string, appId: string, platform: string, version: string, events: CountedEvent[]): Promise<void>;
-  readStats(sinceDay: string, appId?: string): Promise<StatRow[]>;
+  /** Totals for the window per app/platform/version/event/tag; with `daily` also split by day. At most 20000 rows. */
+  readStats(sinceDay: string, opts?: ReadOpts): Promise<StatRow[]>;
 }
 
 export class D1Store implements Store {
@@ -33,12 +35,12 @@ export class D1Store implements Store {
     await this.db.batch(events.map((e) => stmt.bind(day, appId, platform, version, e.event, e.tag, e.count, e.value)));
   }
 
-  async readStats(sinceDay: string, appId?: string): Promise<StatRow[]> {
-    const base = "SELECT day, app_id, platform, event, SUM(count) AS count, SUM(value_sum) AS value_sum FROM daily_counts WHERE day >= ?1";
-    const tail = " GROUP BY day, app_id, platform, event ORDER BY day DESC, app_id, event";
-    const q = appId
-      ? this.db.prepare(base + " AND app_id = ?2" + tail).bind(sinceDay, appId)
-      : this.db.prepare(base + tail).bind(sinceDay);
+  async readStats(sinceDay: string, opts: ReadOpts = {}): Promise<StatRow[]> {
+    const cols = opts.daily ? "day, " : "";
+    const sql = "SELECT " + cols + "app_id, platform, version, event, tag, SUM(count) AS count, SUM(value_sum) AS value_sum FROM daily_counts WHERE day >= ?1" +
+      (opts.app ? " AND app_id = ?2" : "") +
+      " GROUP BY " + cols + "app_id, platform, version, event, tag ORDER BY " + cols + "app_id, event LIMIT 20000";
+    const q = opts.app ? this.db.prepare(sql).bind(sinceDay, opts.app) : this.db.prepare(sql).bind(sinceDay);
     return (await q.all<StatRow>()).results;
   }
 }

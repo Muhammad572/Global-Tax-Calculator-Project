@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../src/auth";
 import { handle, type Env } from "../src/index";
-import type { StatRow, Store } from "../src/store";
+import { AUD, TEAM, goodClaims, makeKey, sign } from "./helpers";
+import type { ReadOpts, StatRow, Store } from "../src/store";
 import type { CountedEvent } from "../src/validate";
 
 class MemStore implements Store {
   requests = new Map<string, number>();
-  rows = new Map<string, { count: number; value: number; day: string; app: string; platform: string; event: string }>();
+  rows = new Map<string, { count: number; value: number; day: string; app: string; platform: string; version: string; event: string; tag: string }>();
   async bumpRequests(day: string, app: string) {
     const k = day + app; this.requests.set(k, (this.requests.get(k) ?? 0) + 1); return this.requests.get(k)!;
   }
@@ -14,13 +15,19 @@ class MemStore implements Store {
   async addEvents(day: string, app: string, platform: string, version: string, events: CountedEvent[]) {
     for (const e of events) {
       const k = [day, app, platform, version, e.event, e.tag].join("|");
-      const r = this.rows.get(k) ?? { count: 0, value: 0, day, app, platform, event: e.event };
+      const r = this.rows.get(k) ?? { count: 0, value: 0, day, app, platform, version, event: e.event, tag: e.tag };
       r.count += e.count; r.value += e.value; this.rows.set(k, r);
     }
   }
-  async readStats(since: string, app?: string): Promise<StatRow[]> {
-    return [...this.rows.values()].filter((r) => r.day >= since && (!app || r.app === app))
-      .map((r) => ({ day: r.day, app_id: r.app, platform: r.platform, event: r.event, count: r.count, value_sum: r.value }));
+  async readStats(since: string, opts: ReadOpts = {}): Promise<StatRow[]> {
+    const out = new Map<string, StatRow>();
+    for (const r of this.rows.values()) {
+      if (r.day < since || (opts.app && r.app !== opts.app)) continue;
+      const k = [opts.daily ? r.day : "", r.app, r.platform, r.version, r.event, r.tag].join("|");
+      const x = out.get(k) ?? { ...(opts.daily ? { day: r.day } : {}), app_id: r.app, platform: r.platform, version: r.version, event: r.event, tag: r.tag, count: 0, value_sum: 0 };
+      x.count += r.count; x.value_sum += r.value; out.set(k, x);
+    }
+    return [...out.values()];
   }
 }
 
@@ -150,6 +157,79 @@ describe("stats (read)", () => {
     await post(good);
     const text = JSON.stringify([...store.rows.values()]);
     expect(text).not.toMatch(/ip|device|adid/i);
+  });
+});
+
+describe("stats: tags, versions and daily split", () => {
+  const get = (path: string) => handle(new Request("https://s" + path, { headers: { authorization: `Bearer ${READ}` } }), env, store, NOW);
+  it("returns tag and version, aggregated over days by default", async () => {
+    await post(good);
+    await handle(new Request("https://s/v1/events", { method: "POST", headers: { "x-app-id": "fruitshoot", "x-app-key": "key-fs" }, body: JSON.stringify(good) }), env, store, new Date("2026-11-29T10:00:00Z"));
+    const r = (await (await get("/v1/stats?days=7")).json() as { rows: StatRow[] }).rows;
+    const win = r.find((x) => x.event === "win" && x.tag === "hard")!;
+    expect(win.version).toBe("1.2.0"); expect(win.count).toBe(4); expect(win.day).toBeUndefined();
+    const d = (await (await get("/v1/stats?days=7&daily=1")).json() as { rows: StatRow[] }).rows.filter((x) => x.event === "win");
+    expect(d.map((x) => x.day).sort()).toEqual(["2026-11-29", "2026-11-30"]);
+  });
+});
+
+describe("dashboard (Access-protected)", () => {
+  let key: Awaited<ReturnType<typeof makeKey>>;
+  const SEC = Math.floor(NOW.getTime() / 1000);
+  const deps = () => ({ getKeys: async () => [key.jwk] });
+  const call = (path: string, token?: string, e: Env = env) =>
+    handle(new Request("https://s" + path, { headers: token ? { "cf-access-jwt-assertion": token } : {} }), e, store, NOW, deps());
+  beforeEach(async () => { key = await makeKey("k1"); env.ACCESS_TEAM_DOMAIN = TEAM; env.ACCESS_AUD = AUD; });
+
+  it("does not exist (404) until Access is configured", async () => {
+    delete env.ACCESS_TEAM_DOMAIN;
+    expect((await call("/dashboard", await sign(key, goodClaims(SEC)))).status).toBe(404);
+    expect((await call("/dashboard/data", await sign(key, goodClaims(SEC)))).status).toBe(404);
+  });
+  it("refuses a request without a valid Access token (403)", async () => {
+    expect((await call("/dashboard")).status).toBe(403);
+    expect((await call("/dashboard/data")).status).toBe(403);
+    expect((await call("/dashboard", "garbage")).status).toBe(403);
+    const forged = await makeKey("k1");
+    expect((await call("/dashboard/data", await sign(forged, goodClaims(SEC)))).status).toBe(403);
+    expect((await call("/dashboard", await sign(key, goodClaims(SEC, { aud: ["b".repeat(64)] })))).status).toBe(403);
+  });
+  it("the read token and app keys do NOT open the dashboard", async () => {
+    const r = await handle(new Request("https://s/dashboard/data", { headers: { authorization: `Bearer ${READ}`, "x-app-id": "fruitshoot", "x-app-key": "key-fs" } }), env, store, NOW, deps());
+    expect(r.status).toBe(403);
+  });
+  it("serves the page with a strict CSP and a fresh nonce each time", async () => {
+    const t = await sign(key, goodClaims(SEC));
+    const a = await call("/dashboard", t), b = await call("/dashboard", t);
+    expect(a.status).toBe(200);
+    const csp = a.headers.get("content-security-policy")!;
+    const nonce = /script-src 'nonce-([^']+)'/.exec(csp)![1]!;
+    const html = await a.text();
+    expect(html).toContain(`<script nonce="${nonce}">`); expect(html).toContain(`<style nonce="${nonce}">`);
+    expect(html).not.toContain("__NONCE__");
+    expect(csp).toContain("default-src 'none'"); expect(csp).toContain("connect-src 'self'"); expect(csp).not.toContain("unsafe-inline");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(a.headers.get("x-robots-tag")).toContain("noindex"); expect(a.headers.get("cache-control")).toBe("no-store");
+    expect(/script-src 'nonce-([^']+)'/.exec(b.headers.get("content-security-policy")!)![1]).not.toBe(nonce);
+  });
+  it("the page has no external resources and never uses innerHTML", async () => {
+    const html = await (await call("/dashboard", await sign(key, goodClaims(SEC)))).text();
+    expect(html).not.toMatch(/innerHTML|outerHTML|document\.write|insertAdjacentHTML|eval\(/);
+    expect(html).not.toMatch(/(src|href)=["']https?:/);
+    expect(html).not.toMatch(/\$\{/);
+  });
+  it("returns data to a valid token, with daily and app options", async () => {
+    await post(good);
+    const t = await sign(key, goodClaims(SEC));
+    const all = await (await call("/dashboard/data?days=7", t)).json() as { rows: StatRow[] };
+    expect(all.rows.some((x) => x.app_id === "fruitshoot" && x.event === "win")).toBe(true);
+    const one = await (await call("/dashboard/data?days=7&app=fruitshoot&daily=1", t)).json() as { rows: StatRow[] };
+    expect(one.rows.every((x) => x.app_id === "fruitshoot" && x.day === "2026-11-30")).toBe(true);
+    expect((await call("/dashboard/data?app=Bad%20App", t)).status).toBe(400);
+  });
+  it("only GET is allowed", async () => {
+    const r = await handle(new Request("https://s/dashboard", { method: "POST", headers: { "cf-access-jwt-assertion": await sign(key, goodClaims(SEC)) } }), env, store, NOW, deps());
+    expect(r.status).toBe(405);
   });
 });
 
