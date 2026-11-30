@@ -1,0 +1,20 @@
+name = "factory-stats"
+main = "src/index.ts"
+compatibility_date = "2025-10-01"
+
+# Custom domain (tinytools.live DNS is on Cloudflare). Must stay above any [table].
+routes = [{ pattern = "stats.tinytools.live", custom_domain = true }]
+
+# Fill database_id after `wrangler d1 create stats` (an id is not a secret).
+[[d1_databases]]
+binding = "DB"
+database_name = "stats"
+database_id = "3be87639-08a5-41aa-8cff-0a17e9dd4fba"
+migrations_dir = "migrations"
+
+[vars]
+MAX_REQUESTS_PER_APP_PER_DAY = "3000"
+
+# Secrets (never in this file or git): set with `wrangler secret put`
+#   APP_KEYS    JSON map  {"fruitshoot": "<sha256 hex of the app's key>"}
+#   READ_TOKEN  bearer token for GET /v1/stats (dashboard)
