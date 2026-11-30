@@ -10,7 +10,8 @@
     "dev": "wrangler dev",
     "db:local": "wrangler d1 migrations apply stats --local",
     "deploy": "wrangler deploy",
-    "make-key": "node scripts/make-key.mjs"
+    "make-key": "node scripts/make-key.mjs",
+    "add-app": "node scripts/add-app.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261127.1",
